@@ -29,7 +29,7 @@ jobs:
         run: npm ci
 
       - name: Build offline Next.js bundle and Linux packages (.deb & .rpm)
-        run: npm run build:desktop
+        run: npm run build:desktop -- --publish never
 
       - name: List built packages
         run: ls -lh dist/*.deb dist/*.rpm
