@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const http = require("node:http");
 const net = require("node:net");
@@ -62,6 +62,7 @@ async function createWindow() {
   const serverEntry = path.join(standaloneDir, "server.js");
   const url = `http://127.0.0.1:${port}`;
 
+  let serverStderr = "";
   serverProcess = spawn(process.execPath, [serverEntry], {
     cwd: standaloneDir,
     env: {
@@ -72,14 +73,25 @@ async function createWindow() {
       PORT: String(port),
       OFFLINE_MODE: "true",
     },
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
   });
 
-  serverProcess.on("exit", () => {
+  serverProcess.stderr?.on("data", chunk => {
+    serverStderr = (serverStderr + chunk.toString("utf8")).slice(-2000);
+  });
+
+  serverProcess.on("exit", code => {
+    if (code && code !== 0 && !mainWindow) {
+      console.error("Codeframe server exited:", code, serverStderr);
+    }
     serverProcess = null;
   });
 
-  await waitForServer(url);
+  try {
+    await waitForServer(url);
+  } catch (err) {
+    throw new Error(`${err.message}${serverStderr ? `\n\n${serverStderr}` : ""}`);
+  }
 
   Menu.setApplicationMenu(null);
 
@@ -113,6 +125,7 @@ async function createWindow() {
 app.whenReady().then(() => {
   void createWindow().catch(err => {
     console.error("Failed to launch Codeframe:", err);
+    dialog.showErrorBox("Codeframe failed to start", String(err?.message || err));
     stopServer();
     app.quit();
   });

@@ -48,6 +48,10 @@
   "build": {
     "appId": "com.codeframe.compiler",
     "productName": "Codeframe",
+    "afterPack": "scripts/after-pack.cjs",
+    "electronLanguages": [
+      "en-US"
+    ],
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -75,6 +79,7 @@
       ]
     },
     "deb": {
+      "compression": "xz",
       "depends": [
         "g++",
         "python3",
