@@ -6,9 +6,14 @@ Uses a balanced adaptation of [Min Light and Min Dark by Miguel Solorio](https:/
 
 ## Features
 
-- **Fast execution**: Local compilation & execution (`g++` with lazy `<bits/stdc++.h>` precompiled header and 8-entry compiled binary cache, `node`, `python3`, and in-process TypeScript transpilation). Automatically falls back to Judge0 → Wandbox when deployed remotely.
-- **Local system fonts**: Detects installed monospace fonts via `fc-list` (`/api/fonts`), with adjustable font size (`11–22 px`), **Font ligatures**, and **Autocomplete** toggles.
+- **Fast execution & startup warm-up**:
+  - Local compilation & execution (`g++`, `node`, `python3`, and in-process TypeScript transpilation)
+  - Desktop app warms up all four languages behind a splash screen before opening the editor, so the very first **Run** is already fast
+  - Persistent cache in `~/.cache/codeframe` stores the `<bits/stdc++.h>` precompiled header and an 8-entry LRU compiled C++ binary cache across reboots and reinstalls (automatically invalidated if `g++ --version` changes)
+  - Automatically falls back to Judge0 → Wandbox when deployed remotely (`OFFLINE_MODE` unset)
+- **Local system fonts**: Detects installed monospace fonts via `fc-list` (`/api/fonts`), defaults to `Cascadia Code` for the editor and `Inter Variable` / system sans for the UI, with adjustable font size (`11–22 px`), **Font ligatures**, and **Autocomplete** toggles.
 - **Minimal UI**:
+  - Multi-tab editor (`+` new tab, `×` close, double-click to rename) with automatic starter template switching on language change
   - Balanced Min Light & Min Dark themes across all four languages
   - **Console** & **I/O Format** modes with draggable splitters (both Editor/Output and Input/Output)
   - **Download**, **Copy**, **Reset**, **Clear**, and **Fullscreen** (expands editor & output to 100% viewport, `Esc` to exit)

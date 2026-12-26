@@ -6,6 +6,8 @@ const path = require("node:path");
 
 let serverProcess = null;
 let mainWindow = null;
+let splashWindow = null;
+let warmingUp = false;
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -39,6 +41,184 @@ function waitForServer(url, timeoutMs = 15000) {
   });
 }
 
+function fetchJson(url, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, res => {
+      let data = "";
+      res.on("data", chunk => {
+        data += chunk;
+      });
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(data));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.on("error", reject);
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error("Request timed out"));
+    });
+  });
+}
+
+function splashHtml() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 28px 32px;
+    background: #1a1a1a;
+    color: #e0e0e0;
+    font-family: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    border: 1px solid #303030;
+    user-select: none;
+    overflow: hidden;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .logo {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: #2a2a2a;
+    border: 1px solid #3a3a3a;
+    display: grid;
+    place-items: center;
+    font-family: ui-monospace, monospace;
+    font-weight: 700;
+    font-size: 13px;
+    color: #fafafa;
+  }
+  h1 {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #fafafa;
+  }
+  .title {
+    font-size: 13px;
+    font-weight: 500;
+    color: #e0e0e0;
+    margin-bottom: 6px;
+  }
+  .stage {
+    font-size: 12px;
+    color: #888888;
+    min-height: 16px;
+    margin-bottom: 16px;
+  }
+  .track {
+    width: 100%;
+    height: 3px;
+    border-radius: 999px;
+    background: #2c2c2c;
+    overflow: hidden;
+  }
+  .bar {
+    height: 100%;
+    width: 40%;
+    border-radius: 999px;
+    background: #e0e0e0;
+    animation: slide 1.15s ease-in-out infinite;
+  }
+  @keyframes slide {
+    0% { transform: translateX(-100%); }
+    50% { transform: translateX(120%); }
+    100% { transform: translateX(260%); }
+  }
+</style>
+</head>
+<body>
+  <div class="brand">
+    <div class="logo">&gt;_</div>
+    <h1>Codeframe</h1>
+  </div>
+  <div class="title">Warming up compilers…</div>
+  <div class="stage" id="stage">Starting local runtime…</div>
+  <div class="track"><div class="bar"></div></div>
+</body>
+</html>`;
+}
+
+function stageLabel(status) {
+  const s = status?.stages || {};
+  const active = [];
+  if (s.cpp === "running" || s.cpp === "pending") active.push("C++ compiler");
+  if (s.typescript === "running" || s.typescript === "pending") active.push("TypeScript");
+  if (s.javascript === "running" || s.javascript === "pending") active.push("JavaScript");
+  if (s.python === "running" || s.python === "pending") active.push("Python");
+  if (active.length === 0) return "Ready";
+  if (active.length === 1) return `Preparing ${active[0]}…`;
+  return `Preparing ${active[0]} (${active.length} remaining)…`;
+}
+
+async function createSplashWindow() {
+  splashWindow = new BrowserWindow({
+    width: 420,
+    height: 196,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    center: true,
+    show: true,
+    backgroundColor: "#1a1a1a",
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  await splashWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(splashHtml())}`);
+}
+
+async function setSplashStage(text) {
+  if (!splashWindow || splashWindow.isDestroyed()) return;
+  try {
+    await splashWindow.webContents.executeJavaScript(
+      `document.getElementById("stage").textContent = ${JSON.stringify(text)};`
+    );
+  } catch {
+    // Splash may have closed.
+  }
+}
+
+function closeSplash() {
+  if (!splashWindow) return;
+  if (!splashWindow.isDestroyed()) splashWindow.close();
+  splashWindow = null;
+}
+
+async function waitForWarmup(url, timeoutMs = 240_000) {
+  const deadline = Date.now() + timeoutMs;
+  const warmupUrl = `${url}/api/warmup?wait=0`;
+  while (Date.now() < deadline) {
+    try {
+      const status = await fetchJson(warmupUrl, 5000);
+      await setSplashStage(stageLabel(status));
+      if (status?.ready) return status;
+    } catch (err) {
+      console.error("Warm-up poll error:", err?.message || err);
+    }
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+  console.warn("Warm-up timed out after", timeoutMs, "ms; opening editor anyway.");
+  return null;
+}
+
 function resolveStandaloneDir() {
   if (app.isPackaged) {
     return path.join(process.resourcesPath, "standalone");
@@ -57,6 +237,9 @@ function stopServer() {
 }
 
 async function createWindow() {
+  warmingUp = true;
+  Menu.setApplicationMenu(null);
+
   const port = await getFreePort();
   const standaloneDir = resolveStandaloneDir();
   const serverEntry = path.join(standaloneDir, "server.js");
@@ -93,7 +276,12 @@ async function createWindow() {
     throw new Error(`${err.message}${serverStderr ? `\n\n${serverStderr}` : ""}`);
   }
 
-  Menu.setApplicationMenu(null);
+  await createSplashWindow();
+  try {
+    await waitForWarmup(url);
+  } catch (err) {
+    console.error("Warm-up failed:", err?.message || err);
+  }
 
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -116,6 +304,8 @@ async function createWindow() {
   });
 
   await mainWindow.loadURL(url);
+  closeSplash();
+  warmingUp = false;
 
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -124,6 +314,8 @@ async function createWindow() {
 
 app.whenReady().then(() => {
   void createWindow().catch(err => {
+    warmingUp = false;
+    closeSplash();
     console.error("Failed to launch Codeframe:", err);
     dialog.showErrorBox("Codeframe failed to start", String(err?.message || err));
     stopServer();
@@ -133,6 +325,7 @@ app.whenReady().then(() => {
 
 app.on("before-quit", stopServer);
 app.on("window-all-closed", () => {
+  if (warmingUp) return;
   stopServer();
   app.quit();
 });
