@@ -9,14 +9,26 @@ let mainWindow = null;
 let splashWindow = null;
 let warmingUp = false;
 
-function getFreePort() {
+// Use a fixed localhost port so Chromium localStorage (settings, tabs, drafts) persists across launches.
+const PREFERRED_PORT = 47831;
+
+function getPort(preferred = PREFERRED_PORT) {
   return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      srv.close(() => resolve(addr.port));
-    });
-    srv.on("error", reject);
+    const tryListen = port => {
+      const srv = net.createServer();
+      srv.once("error", err => {
+        if (port !== 0 && err.code === "EADDRINUSE") {
+          tryListen(0);
+          return;
+        }
+        reject(err);
+      });
+      srv.listen(port, "127.0.0.1", () => {
+        const addr = srv.address();
+        srv.close(() => resolve(addr.port));
+      });
+    };
+    tryListen(preferred);
   });
 }
 
@@ -240,7 +252,7 @@ async function createWindow() {
   warmingUp = true;
   Menu.setApplicationMenu(null);
 
-  const port = await getFreePort();
+  const port = await getPort();
   const standaloneDir = resolveStandaloneDir();
   const serverEntry = path.join(standaloneDir, "server.js");
   const url = `http://127.0.0.1:${port}`;
