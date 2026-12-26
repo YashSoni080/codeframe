@@ -1,8 +1,8 @@
 "use client";
 import { create } from "zustand";
-import { languages } from "@/lib/languages";
+import { isLanguage, languages, type Language } from "@/lib/languages";
 import { read, restore, save } from "@/lib/storage";
-import { fontStack, type Settings, type ExecutionResult, type Status } from "@/lib/types";
+import { fontStack, type EditorTab, type ExecutionResult, type Settings, type Status } from "@/lib/types";
 
 const defaults: Settings = {
   theme: "light",
@@ -14,11 +14,63 @@ const defaults: Settings = {
   autocomplete: true,
 };
 
-function buffers(language: Settings["language"]) {
-  return {
-    code: read(`compiler_draft_${language}`) ?? languages[language].template,
-    stdin: read(`compiler_stdin_${language}`) ?? "",
+function makeId() {
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function extFor(language: Language): string {
+  return languages[language].filename.split(".").pop() ?? "txt";
+}
+
+function nextTabName(tabs: EditorTab[], language: Language): string {
+  const ext = extFor(language);
+  const used = new Set(tabs.map(t => t.name.toLowerCase()));
+  if (!used.has(`main.${ext}`)) return `main.${ext}`;
+  for (let i = 2; i < 100; i++) {
+    const candidate = `file${i}.${ext}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `file-${Date.now()}.${ext}`;
+}
+
+function loadInitialTabs(fallbackLanguage: Language): { tabs: EditorTab[]; activeTabId: string } {
+  try {
+    const raw = read("compiler_tabs");
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tabs?: unknown; activeTabId?: unknown };
+      if (Array.isArray(parsed.tabs)) {
+        const valid: EditorTab[] = parsed.tabs
+          .filter(
+            (t): t is EditorTab =>
+              Boolean(t) &&
+              typeof t === "object" &&
+              typeof (t as EditorTab).id === "string" &&
+              typeof (t as EditorTab).name === "string" &&
+              isLanguage((t as EditorTab).language) &&
+              typeof (t as EditorTab).code === "string"
+          );
+        if (valid.length > 0) {
+          const active = valid.find(t => t.id === parsed.activeTabId) ?? valid[0];
+          return { tabs: valid, activeTabId: active.id };
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt localStorage data and migrate from legacy drafts.
+  }
+
+  const migratedCode = read(`compiler_draft_${fallbackLanguage}`) ?? languages[fallbackLanguage].template;
+  const firstTab: EditorTab = {
+    id: makeId(),
+    name: languages[fallbackLanguage].filename,
+    language: fallbackLanguage,
+    code: migratedCode,
   };
+  return { tabs: [firstTab], activeTabId: firstTab.id };
+}
+
+function persistTabs(tabs: EditorTab[], activeTabId: string) {
+  save("compiler_tabs", JSON.stringify({ tabs, activeTabId }));
 }
 
 function apply(settings: Settings) {
@@ -28,8 +80,17 @@ function apply(settings: Settings) {
   root.style.setProperty("--editor-font-size", `${Math.min(16, Math.max(12, settings.fontSize - 1))}px`);
 }
 
+const initialTab: EditorTab = {
+  id: "initial",
+  name: languages.cpp.filename,
+  language: "cpp",
+  code: languages.cpp.template,
+};
+
 interface Workspace {
   settings: Settings;
+  tabs: EditorTab[];
+  activeTabId: string;
   code: string;
   stdin: string;
   hydrated: boolean;
@@ -40,6 +101,10 @@ interface Workspace {
   update(patch: Partial<Settings>): void;
   edit(code: string): void;
   input(stdin: string): void;
+  addTab(): void;
+  selectTab(id: string): void;
+  closeTab(id: string): void;
+  renameTab(id: string, name: string): void;
   resetCode(): void;
   clearOutput(): void;
   run(): Promise<void>;
@@ -47,6 +112,8 @@ interface Workspace {
 
 export const useCompilerStore = create<Workspace>((set, get) => ({
   settings: defaults,
+  tabs: [initialTab],
+  activeTabId: initialTab.id,
   code: languages.cpp.template,
   stdin: "",
   hydrated: false,
@@ -55,8 +122,18 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
   elapsed: 0,
   hydrate() {
     const settings = restore(defaults);
-    apply(settings);
-    set({ settings, ...buffers(settings.language), hydrated: true });
+    const { tabs, activeTabId } = loadInitialTabs(settings.language);
+    const active = tabs.find(t => t.id === activeTabId) ?? tabs[0];
+    const nextSettings = { ...settings, language: active.language };
+    apply(nextSettings);
+    set({
+      settings: nextSettings,
+      tabs,
+      activeTabId: active.id,
+      code: active.code,
+      stdin: read(`compiler_stdin_${active.language}`) ?? "",
+      hydrated: true,
+    });
   },
   update(patch) {
     const state = get();
@@ -64,25 +141,123 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
     const settings = { ...state.settings, ...patch };
     apply(settings);
     save("compiler_settings", JSON.stringify(settings));
-    set(
-      settings.language !== state.settings.language
-        ? { settings, ...buffers(settings.language), status: "Ready", result: null, elapsed: 0 }
-        : { settings }
-    );
+
+    if (patch.language && patch.language !== state.settings.language) {
+      const prevLang = state.settings.language;
+      const nextLang = patch.language;
+      const newExt = extFor(nextLang);
+      const isStarterOrEmpty =
+        !state.code.trim() || state.code === languages[prevLang].template;
+      const nextCode = isStarterOrEmpty ? languages[nextLang].template : state.code;
+      const tabs = state.tabs.map(tab => {
+        if (tab.id !== state.activeTabId) return tab;
+        const base = tab.name.replace(/\.[^.]+$/, "");
+        const updatedName = `${base || "main"}.${newExt}`;
+        return { ...tab, language: nextLang, name: updatedName, code: nextCode };
+      });
+      persistTabs(tabs, state.activeTabId);
+      set({
+        settings,
+        tabs,
+        code: nextCode,
+        stdin: read(`compiler_stdin_${nextLang}`) ?? state.stdin,
+        status: "Ready",
+        result: null,
+        elapsed: 0,
+      });
+      return;
+    }
+
+    set({ settings });
   },
   edit(code) {
-    save(`compiler_draft_${get().settings.language}`, code);
-    set({ code });
+    const { tabs, activeTabId } = get();
+    const nextTabs = tabs.map(tab => (tab.id === activeTabId ? { ...tab, code } : tab));
+    persistTabs(nextTabs, activeTabId);
+    set({ tabs: nextTabs, code });
   },
   input(stdin) {
     save(`compiler_stdin_${get().settings.language}`, stdin);
     set({ stdin });
   },
+  addTab() {
+    const state = get();
+    const lang = state.settings.language;
+    const newTab: EditorTab = {
+      id: makeId(),
+      name: nextTabName(state.tabs, lang),
+      language: lang,
+      code: languages[lang].template,
+    };
+    const tabs = [...state.tabs, newTab];
+    persistTabs(tabs, newTab.id);
+    set({
+      tabs,
+      activeTabId: newTab.id,
+      code: newTab.code,
+      status: "Ready",
+      result: null,
+      elapsed: 0,
+    });
+  },
+  selectTab(id) {
+    const state = get();
+    if (id === state.activeTabId) return;
+    const target = state.tabs.find(t => t.id === id);
+    if (!target) return;
+    const nextSettings = { ...state.settings, language: target.language };
+    persistTabs(state.tabs, target.id);
+    save("compiler_settings", JSON.stringify(nextSettings));
+    set({
+      settings: nextSettings,
+      activeTabId: target.id,
+      code: target.code,
+      stdin: read(`compiler_stdin_${target.language}`) ?? state.stdin,
+      status: "Ready",
+      result: null,
+      elapsed: 0,
+    });
+  },
+  closeTab(id) {
+    const state = get();
+    if (state.tabs.length <= 1) return;
+    const idx = state.tabs.findIndex(t => t.id === id);
+    if (idx === -1) return;
+    const tabs = state.tabs.filter(t => t.id !== id);
+    if (id !== state.activeTabId) {
+      persistTabs(tabs, state.activeTabId);
+      set({ tabs });
+      return;
+    }
+    const nextActive = tabs[Math.min(idx, tabs.length - 1)];
+    const nextSettings = { ...state.settings, language: nextActive.language };
+    persistTabs(tabs, nextActive.id);
+    save("compiler_settings", JSON.stringify(nextSettings));
+    set({
+      settings: nextSettings,
+      tabs,
+      activeTabId: nextActive.id,
+      code: nextActive.code,
+      stdin: read(`compiler_stdin_${nextActive.language}`) ?? state.stdin,
+      status: "Ready",
+      result: null,
+      elapsed: 0,
+    });
+  },
+  renameTab(id, name) {
+    const clean = name.trim();
+    if (!clean) return;
+    const { tabs, activeTabId } = get();
+    const nextTabs = tabs.map(tab => (tab.id === id ? { ...tab, name: clean } : tab));
+    persistTabs(nextTabs, activeTabId);
+    set({ tabs: nextTabs });
+  },
   resetCode() {
-    const lang = get().settings.language;
-    const template = languages[lang].template;
-    save(`compiler_draft_${lang}`, template);
-    set({ code: template, status: "Ready", result: null, elapsed: 0 });
+    const { tabs, activeTabId, settings } = get();
+    const template = languages[settings.language].template;
+    const nextTabs = tabs.map(tab => (tab.id === activeTabId ? { ...tab, code: template } : tab));
+    persistTabs(nextTabs, activeTabId);
+    set({ tabs: nextTabs, code: template, status: "Ready", result: null, elapsed: 0 });
   },
   clearOutput() {
     if (get().status === "Running") return;

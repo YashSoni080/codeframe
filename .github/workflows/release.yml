@@ -40,7 +40,7 @@ jobs:
         with:
           name: "Codeframe ${{ github.ref_name }}"
           body: |
-            Fast, minimal offline code compiler for C++, JavaScript, TypeScript, and Python.
+            Fast, minimal offline code compiler for C++, JavaScript, TypeScript, and Python with multi-tab editing, local system fonts, balanced Min Light/Dark themes, and fullscreen editor/output mode.
 
             ### Install (Debian / Ubuntu)
             ```sh

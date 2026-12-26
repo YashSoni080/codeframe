@@ -24,6 +24,13 @@ export const defaultFonts: string[] = [
   "System Mono",
 ];
 
+export interface EditorTab {
+  id: string;
+  name: string;
+  language: Language;
+  code: string;
+}
+
 export interface Settings {
   theme: "dark" | "light";
   fontFamily: string;

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Editor, { loader, type Monaco } from "@monaco-editor/react";
-import { Check, Copy, Download, RotateCcw } from "lucide-react";
+import { Check, Copy, Download, Plus, RotateCcw, X } from "lucide-react";
 import { languages } from "@/lib/languages";
 import minLight from "@/lib/themes/min-light.json";
 import minDark from "@/lib/themes/min-dark.json";
@@ -126,15 +126,25 @@ function defineThemes(monaco: Monaco) {
 
 export default function EditorPanel() {
   const settings = useCompilerStore(s => s.settings);
+  const tabs = useCompilerStore(s => s.tabs);
+  const activeTabId = useCompilerStore(s => s.activeTabId);
   const code = useCompilerStore(s => s.code);
   const hydrated = useCompilerStore(s => s.hydrated);
   const edit = useCompilerStore(s => s.edit);
+  const addTab = useCompilerStore(s => s.addTab);
+  const selectTab = useCompilerStore(s => s.selectTab);
+  const closeTab = useCompilerStore(s => s.closeTab);
+  const renameTab = useCompilerStore(s => s.renameTab);
   const resetCode = useCompilerStore(s => s.resetCode);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const monacoRef = useRef<Monaco | null>(null);
+  const activeTab = tabs.find(t => t.id === activeTabId) ?? tabs[0];
   const language = languages[settings.language];
+  const activeFilename = activeTab?.name ?? language.filename;
   const isModified = code !== language.template;
 
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -170,17 +180,84 @@ export default function EditorPanel() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = language.filename;
+    link.download = activeFilename;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
   }
 
+  function startRename(id: string, currentName: string) {
+    setRenamingId(id);
+    setRenameDraft(currentName);
+  }
+
+  function commitRename() {
+    if (renamingId && renameDraft.trim()) {
+      renameTab(renamingId, renameDraft.trim());
+    }
+    setRenamingId(null);
+  }
+
   return (
     <section className="panel" aria-label="Source editor">
-      <div className="panel-head">
-        <h2>{language.filename}</h2>
+      <div className="panel-head editor-head">
+        <div className="tab-bar" role="tablist" aria-label="Open files">
+          {tabs.map(tab => {
+            const active = tab.id === activeTabId;
+            const renaming = renamingId === tab.id;
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={active}
+                className={`editor-tab${active ? " is-active" : ""}`}
+                onClick={() => { if (!renaming) selectTab(tab.id); }}
+                onDoubleClick={() => startRename(tab.id, tab.name)}
+                title={`${tab.name} (double-click to rename)`}
+              >
+                {renaming ? (
+                  <input
+                    className="tab-rename-input"
+                    value={renameDraft}
+                    autoFocus
+                    onClick={e => e.stopPropagation()}
+                    onChange={e => setRenameDraft(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={e => {
+                      if (e.key === "Enter") commitRename();
+                      if (e.key === "Escape") setRenamingId(null);
+                    }}
+                  />
+                ) : (
+                  <span className="tab-label">{tab.name}</span>
+                )}
+                {tabs.length > 1 && (
+                  <button
+                    type="button"
+                    className="tab-close"
+                    aria-label={`Close ${tab.name}`}
+                    onClick={e => {
+                      e.stopPropagation();
+                      closeTab(tab.id);
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="tab-add"
+            onClick={addTab}
+            aria-label="New tab"
+            title="New tab"
+          >
+            <Plus size={14} />
+          </button>
+        </div>
         <div className="panel-actions">
           {isModified && (
             <Button
@@ -191,18 +268,18 @@ export default function EditorPanel() {
               title="Reset to template"
             >
               <RotateCcw size={14} />
-              <span>Reset</span>
+              <span className="action-label">Reset</span>
             </Button>
           )}
           <Button
             variant="ghost"
             className="compact-button"
             onClick={download}
-            aria-label={`Download ${language.filename}`}
-            title={`Download ${language.filename}`}
+            aria-label={`Download ${activeFilename}`}
+            title={`Download ${activeFilename}`}
           >
             <Download size={14} />
-            <span>Download</span>
+            <span className="action-label">Download</span>
           </Button>
           <Button
             variant="ghost"
@@ -212,7 +289,7 @@ export default function EditorPanel() {
             title="Copy code"
           >
             {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
-            <span>{copied ? "Copied" : copyError ? "Failed" : "Copy"}</span>
+            <span className="action-label">{copied ? "Copied" : copyError ? "Failed" : "Copy"}</span>
           </Button>
         </div>
       </div>
@@ -220,7 +297,7 @@ export default function EditorPanel() {
         {hydrated && (
           <Editor
             height="100%"
-            path={language.filename}
+            path={`${activeTabId}/${activeFilename}`}
             language={settings.language}
             value={code}
             theme={`min-${settings.theme}`}
