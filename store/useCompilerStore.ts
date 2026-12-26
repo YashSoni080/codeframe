@@ -143,12 +143,9 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
     save("compiler_settings", JSON.stringify(settings));
 
     if (patch.language && patch.language !== state.settings.language) {
-      const prevLang = state.settings.language;
       const nextLang = patch.language;
       const newExt = extFor(nextLang);
-      const isStarterOrEmpty =
-        !state.code.trim() || state.code === languages[prevLang].template;
-      const nextCode = isStarterOrEmpty ? languages[nextLang].template : state.code;
+      const nextCode = languages[nextLang].template;
       const tabs = state.tabs.map(tab => {
         if (tab.id !== state.activeTabId) return tab;
         const base = tab.name.replace(/\.[^.]+$/, "");
