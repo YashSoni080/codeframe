@@ -1,0 +1,94 @@
+{
+  "name": "codeframe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fast, minimal offline code compiler for C++, JavaScript, TypeScript, and Python.",
+  "author": "Yash Soni <YashSoni080@users.noreply.github.com>",
+  "homepage": "https://github.com/YashSoni080/codeframe",
+  "main": "electron/main.js",
+  "scripts": {
+    "postinstall": "node scripts/prepare-monaco.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "prepare:desktop": "npm run build && node scripts/prepare-desktop.mjs",
+    "desktop": "npm run prepare:desktop && electron .",
+    "build:desktop": "npm run prepare:desktop && electron-builder --linux deb rpm",
+    "build:deb": "npm run prepare:desktop && electron-builder --linux deb",
+    "build:rpm": "npm run prepare:desktop && electron-builder --linux rpm"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.7.0",
+    "@radix-ui/react-slot": "^1.2.0",
+    "class-variance-authority": "^0.7.1",
+    "lucide-react": "^0.468.0",
+    "monaco-editor": "0.52.2",
+    "next": "^15.5.31",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zustand": "^5.0.0"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "$postcss"
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "autoprefixer": "^10.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "postcss": "^8.5.35",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.8.0"
+  },
+  "build": {
+    "appId": "com.codeframe.compiler",
+    "productName": "Codeframe",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": ".next/standalone",
+        "to": "standalone",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "linux": {
+      "category": "Development",
+      "icon": "build/icon.png",
+      "synopsis": "Offline code compiler for C++, JS, TS, and Python",
+      "target": [
+        "deb",
+        "rpm"
+      ]
+    },
+    "deb": {
+      "depends": [
+        "g++",
+        "python3",
+        "nodejs",
+        "fontconfig"
+      ]
+    },
+    "rpm": {
+      "depends": [
+        "gcc-c++",
+        "python3",
+        "nodejs",
+        "fontconfig"
+      ]
+    }
+  }
+}
