@@ -52,4 +52,17 @@ export interface ExecutionResult {
   memory?: number | null;
 }
 
-export type Status = "Ready" | "Running" | "Success" | "Compile Error" | "Runtime Error" | "Timeout";
+export interface ConsoleEntry {
+  kind: "stdout" | "stderr" | "stdin" | "compile";
+  text: string;
+}
+
+export type Status =
+  | "Ready"
+  | "Compiling"
+  | "Running"
+  | "Success"
+  | "Compile Error"
+  | "Runtime Error"
+  | "Timeout"
+  | "Stopped";

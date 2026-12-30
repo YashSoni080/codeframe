@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { useCompilerStore } from "@/store/useCompilerStore";
 import { Button } from "./ui/button";
@@ -11,14 +11,37 @@ export default function OutputPanel() {
   const settings = useCompilerStore(s => s.settings);
   const status = useCompilerStore(s => s.status);
   const result = useCompilerStore(s => s.result);
+  const transcript = useCompilerStore(s => s.transcript);
+  const sessionId = useCompilerStore(s => s.sessionId);
   const elapsed = useCompilerStore(s => s.elapsed);
   const stdin = useCompilerStore(s => s.stdin);
   const input = useCompilerStore(s => s.input);
+  const sendInput = useCompilerStore(s => s.sendInput);
   const clearOutput = useCompilerStore(s => s.clearOutput);
 
   const [ioSplit, setIoSplit] = useState(45);
+  const [lineInput, setLineInput] = useState("");
   const ioDragging = useRef(false);
   const ioRef = useRef<HTMLDivElement>(null);
+  const consoleRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const busy = status === "Running" || status === "Compiling";
+  const interactiveActive = settings.outputMode === "console" && busy && Boolean(sessionId);
+
+  useEffect(() => {
+    if (interactiveActive) {
+      inputRef.current?.focus();
+    } else {
+      setLineInput("");
+    }
+  }, [interactiveActive]);
+
+  useEffect(() => {
+    if (settings.outputMode === "console" && consoleRef.current) {
+      consoleRef.current.scrollTop = consoleRef.current.scrollHeight;
+    }
+  }, [transcript, result, interactiveActive, settings.outputMode]);
 
   function startIoResize(e: ReactPointerEvent<HTMLDivElement>) {
     ioDragging.current = true;
@@ -40,7 +63,14 @@ export default function OutputPanel() {
     document.body.classList.remove("is-resizing-row");
   }
 
-  const running = status === "Running";
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!interactiveActive) return;
+    const value = lineInput;
+    setLineInput("");
+    void sendInput(value);
+  }
+
   const timedOut = status === "Timeout" || result?.exitCode === 124;
   const badge = timedOut ? "Timeout" : result?.error ? "Error" : status;
   const messages = [result?.compileOutput, result?.stderr, result?.error];
@@ -63,6 +93,8 @@ export default function OutputPanel() {
     }
   }
 
+  const hasConsoleContent = transcript.length > 0 || Boolean(result?.stdout) || Boolean(diagnostics);
+
   return (
     <section className="panel output-panel" aria-label="Output">
       <div className="panel-head">
@@ -74,10 +106,10 @@ export default function OutputPanel() {
             </span>
           )}
           <span className="status" data-status={badge}>
-            {running ? <span className="spinner" /> : <span className="status-dot" />}
+            {busy ? <span className="spinner" /> : <span className="status-dot" />}
             {badge}
           </span>
-          {result && !running && (
+          {result && !busy && (
             <Button
               variant="ghost"
               className="icon-button clear-button"
@@ -131,16 +163,69 @@ export default function OutputPanel() {
           </div>
         </div>
       ) : (
-        <div className="console-body">
-          {result?.stdout && <pre>{result.stdout}</pre>}
-          {diagnostics && <pre className="error-text">{diagnostics}</pre>}
-          {!result && (
+        <div
+          className="console-body"
+          ref={consoleRef}
+          onClick={() => {
+            if (interactiveActive) inputRef.current?.focus();
+          }}
+        >
+          {transcript.length > 0 ? (
+            <pre className="console-stream">
+              {transcript.map((entry, idx) => (
+                <span
+                  key={idx}
+                  className={
+                    entry.kind === "stderr" || entry.kind === "compile"
+                      ? "error-text"
+                      : entry.kind === "stdin"
+                        ? "console-stdin-echo"
+                        : undefined
+                  }
+                >
+                  {entry.text}
+                </span>
+              ))}
+              {result?.error && <span className="error-text">{`\n${result.error}`}</span>}
+            </pre>
+          ) : (
+            <>
+              {result?.stdout && <pre>{result.stdout}</pre>}
+              {diagnostics && <pre className="error-text">{diagnostics}</pre>}
+            </>
+          )}
+
+          {interactiveActive && (
+            <form className="console-input-row" onSubmit={handleSubmit}>
+              <span className="console-prompt" aria-hidden="true">›</span>
+              <input
+                ref={inputRef}
+                type="text"
+                className="console-input"
+                value={lineInput}
+                onChange={e => setLineInput(e.target.value)}
+                placeholder="Type input and press Enter…"
+                spellCheck={false}
+                autoComplete="off"
+                aria-label="Console input"
+              />
+            </form>
+          )}
+
+          {!hasConsoleContent && !interactiveActive && (
             <p className="empty-state">
-              {running ? "Running code…" : "Press Ctrl+Enter or click Run to execute."}
+              {status === "Compiling"
+                ? "Compiling…"
+                : busy
+                  ? "Running code…"
+                  : "Press Ctrl+Enter or click Run to execute."}
             </p>
           )}
-          {result && !diagnostics && !result.stdout && (
+          {result && status === "Success" && !hasConsoleContent && (
             <p className="empty-state">Program finished without output.</p>
+          )}
+          {result && status === "Stopped" && !hasConsoleContent && (
+            <p className="empty-state">Program stopped.</p>
           )}
         </div>
       )}

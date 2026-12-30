@@ -2,7 +2,14 @@
 import { create } from "zustand";
 import { isLanguage, languages, type Language } from "@/lib/languages";
 import { read, restore, save } from "@/lib/storage";
-import { fontStack, type EditorTab, type ExecutionResult, type Settings, type Status } from "@/lib/types";
+import {
+  fontStack,
+  type ConsoleEntry,
+  type EditorTab,
+  type ExecutionResult,
+  type Settings,
+  type Status,
+} from "@/lib/types";
 
 const defaults: Settings = {
   theme: "light",
@@ -39,16 +46,15 @@ function loadInitialTabs(fallbackLanguage: Language): { tabs: EditorTab[]; activ
     if (raw) {
       const parsed = JSON.parse(raw) as { tabs?: unknown; activeTabId?: unknown };
       if (Array.isArray(parsed.tabs)) {
-        const valid: EditorTab[] = parsed.tabs
-          .filter(
-            (t): t is EditorTab =>
-              Boolean(t) &&
-              typeof t === "object" &&
-              typeof (t as EditorTab).id === "string" &&
-              typeof (t as EditorTab).name === "string" &&
-              isLanguage((t as EditorTab).language) &&
-              typeof (t as EditorTab).code === "string"
-          );
+        const valid: EditorTab[] = parsed.tabs.filter(
+          (t): t is EditorTab =>
+            Boolean(t) &&
+            typeof t === "object" &&
+            typeof (t as EditorTab).id === "string" &&
+            typeof (t as EditorTab).name === "string" &&
+            isLanguage((t as EditorTab).language) &&
+            typeof (t as EditorTab).code === "string"
+        );
         if (valid.length > 0) {
           const active = valid.find(t => t.id === parsed.activeTabId) ?? valid[0];
           return { tabs: valid, activeTabId: active.id };
@@ -80,12 +86,23 @@ function apply(settings: Settings) {
   root.style.setProperty("--editor-font-size", `${Math.min(16, Math.max(12, settings.fontSize - 1))}px`);
 }
 
+function appendEntry(entries: ConsoleEntry[], kind: ConsoleEntry["kind"], text: string): ConsoleEntry[] {
+  if (!text) return entries;
+  const last = entries[entries.length - 1];
+  if (last && last.kind === kind) {
+    return [...entries.slice(0, -1), { kind, text: last.text + text }];
+  }
+  return [...entries, { kind, text }];
+}
+
 const initialTab: EditorTab = {
   id: "initial",
   name: languages.cpp.filename,
   language: "cpp",
   code: languages.cpp.template,
 };
+
+let activeAbortController: AbortController | null = null;
 
 interface Workspace {
   settings: Settings;
@@ -96,6 +113,8 @@ interface Workspace {
   hydrated: boolean;
   status: Status;
   result: ExecutionResult | null;
+  transcript: ConsoleEntry[];
+  sessionId: string | null;
   elapsed: number;
   hydrate(): void;
   update(patch: Partial<Settings>): void;
@@ -107,6 +126,8 @@ interface Workspace {
   renameTab(id: string, name: string): void;
   resetCode(): void;
   clearOutput(): void;
+  sendInput(line: string): Promise<void>;
+  stop(): Promise<void>;
   run(): Promise<void>;
 }
 
@@ -119,6 +140,8 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
   hydrated: false,
   status: "Ready",
   result: null,
+  transcript: [],
+  sessionId: null,
   elapsed: 0,
   hydrate() {
     const settings = restore(defaults);
@@ -126,18 +149,25 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
     const active = tabs.find(t => t.id === activeTabId) ?? tabs[0];
     const nextSettings = { ...settings, language: active.language };
     apply(nextSettings);
+    // Input and Output always start clean on every launch (not restored from localStorage).
     set({
       settings: nextSettings,
       tabs,
       activeTabId: active.id,
       code: active.code,
-      stdin: read(`compiler_stdin_${active.language}`) ?? "",
+      stdin: "",
+      status: "Ready",
+      result: null,
+      transcript: [],
+      sessionId: null,
+      elapsed: 0,
       hydrated: true,
     });
   },
   update(patch) {
     const state = get();
-    if (patch.language && state.status === "Running") return;
+    const busy = state.status === "Running" || state.status === "Compiling";
+    if (patch.language && busy) return;
     const settings = { ...state.settings, ...patch };
     apply(settings);
     save("compiler_settings", JSON.stringify(settings));
@@ -157,9 +187,11 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
         settings,
         tabs,
         code: nextCode,
-        stdin: read(`compiler_stdin_${nextLang}`) ?? state.stdin,
+        stdin: "",
         status: "Ready",
         result: null,
+        transcript: [],
+        sessionId: null,
         elapsed: 0,
       });
       return;
@@ -174,7 +206,7 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
     set({ tabs: nextTabs, code });
   },
   input(stdin) {
-    save(`compiler_stdin_${get().settings.language}`, stdin);
+    // Keep stdin transient (in-memory only) so it clears on app restart and language switch.
     set({ stdin });
   },
   addTab() {
@@ -192,16 +224,21 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
       tabs,
       activeTabId: newTab.id,
       code: newTab.code,
+      stdin: "",
       status: "Ready",
       result: null,
+      transcript: [],
+      sessionId: null,
       elapsed: 0,
     });
   },
   selectTab(id) {
     const state = get();
-    if (id === state.activeTabId) return;
+    const busy = state.status === "Running" || state.status === "Compiling";
+    if (busy || id === state.activeTabId) return;
     const target = state.tabs.find(t => t.id === id);
     if (!target) return;
+    const languageChanged = target.language !== state.settings.language;
     const nextSettings = { ...state.settings, language: target.language };
     persistTabs(state.tabs, target.id);
     save("compiler_settings", JSON.stringify(nextSettings));
@@ -209,9 +246,11 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
       settings: nextSettings,
       activeTabId: target.id,
       code: target.code,
-      stdin: read(`compiler_stdin_${target.language}`) ?? state.stdin,
+      stdin: languageChanged ? "" : state.stdin,
       status: "Ready",
       result: null,
+      transcript: [],
+      sessionId: null,
       elapsed: 0,
     });
   },
@@ -227,6 +266,7 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
       return;
     }
     const nextActive = tabs[Math.min(idx, tabs.length - 1)];
+    const languageChanged = nextActive.language !== state.settings.language;
     const nextSettings = { ...state.settings, language: nextActive.language };
     persistTabs(tabs, nextActive.id);
     save("compiler_settings", JSON.stringify(nextSettings));
@@ -235,9 +275,11 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
       tabs,
       activeTabId: nextActive.id,
       code: nextActive.code,
-      stdin: read(`compiler_stdin_${nextActive.language}`) ?? state.stdin,
+      stdin: languageChanged ? "" : state.stdin,
       status: "Ready",
       result: null,
+      transcript: [],
+      sessionId: null,
       elapsed: 0,
     });
   },
@@ -254,25 +296,208 @@ export const useCompilerStore = create<Workspace>((set, get) => ({
     const template = languages[settings.language].template;
     const nextTabs = tabs.map(tab => (tab.id === activeTabId ? { ...tab, code: template } : tab));
     persistTabs(nextTabs, activeTabId);
-    set({ tabs: nextTabs, code: template, status: "Ready", result: null, elapsed: 0 });
+    set({ tabs: nextTabs, code: template, status: "Ready", result: null, transcript: [], sessionId: null, elapsed: 0 });
   },
   clearOutput() {
-    if (get().status === "Running") return;
-    set({ status: "Ready", result: null, elapsed: 0 });
+    const { status } = get();
+    if (status === "Running" || status === "Compiling") return;
+    set({ status: "Ready", result: null, transcript: [], sessionId: null, elapsed: 0 });
+  },
+  async sendInput(line) {
+    const { sessionId, transcript } = get();
+    if (!sessionId) return;
+    const data = `${line}\n`;
+    set({ transcript: appendEntry(transcript, "stdin", data) });
+    try {
+      await fetch("/api/execute/input", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: sessionId, data }),
+      });
+    } catch {
+      // Session may have already exited.
+    }
+  },
+  async stop() {
+    const { sessionId } = get();
+    if (sessionId) {
+      try {
+        await fetch("/api/execute/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: sessionId }),
+        });
+      } catch {
+        // Ignore network errors while stopping.
+      }
+    }
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+    }
   },
   async run() {
     const { settings, code, stdin, status, hydrated } = get();
-    if (!hydrated || status === "Running") return;
+    if (!hydrated || status === "Running" || status === "Compiling") return;
     if (!code.trim()) {
       set({
         status: "Runtime Error",
         elapsed: 0,
+        transcript: [],
+        sessionId: null,
         result: { stdout: "", stderr: "", compileOutput: "", exitCode: -1, signal: null, error: "Write some code before running." },
       });
       return;
     }
-    set({ status: "Running", result: null, elapsed: 0 });
+
     const start = performance.now();
+
+    // Interactive streaming path for Console mode.
+    if (settings.outputMode === "console") {
+      activeAbortController?.abort();
+      const controller = new AbortController();
+      activeAbortController = controller;
+      set({ status: "Running", result: null, transcript: [], sessionId: null, elapsed: 0 });
+
+      let stdout = "";
+      let stderr = "";
+      let compileOutput = "";
+
+      try {
+        const res = await fetch("/api/execute/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ language: settings.language, code }),
+          signal: controller.signal,
+        });
+
+        // Fall back to batch execution when interactive streaming isn't available (e.g. serverless/remote).
+        if (res.status === 501) {
+          activeAbortController = null;
+          const batchRes = await fetch("/api/execute", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ language: settings.language, code, stdin }),
+            signal: AbortSignal.timeout(30000),
+          });
+          const result: ExecutionResult = await batchRes.json();
+          const stage = batchRes.headers.get("X-Execution-Status");
+          const nextStatus: Status =
+            stage === "timeout"
+              ? "Timeout"
+              : stage === "compile"
+                ? "Compile Error"
+                : result.exitCode === 0 && !result.signal && !result.error
+                  ? "Success"
+                  : "Runtime Error";
+          set({ result, status: nextStatus, elapsed: performance.now() - start, sessionId: null });
+          return;
+        }
+
+        if (!res.body) throw new Error("No execution stream returned.");
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            const event = JSON.parse(line) as {
+              type: string;
+              id?: string;
+              phase?: string;
+              data?: string;
+              exitCode?: number;
+              signal?: string | null;
+              cpuTime?: string;
+              timedOut?: boolean;
+              stopped?: boolean;
+              error?: string;
+              stage?: string;
+            };
+
+            if (event.type === "session" && event.id) {
+              set({ sessionId: event.id });
+            } else if (event.type === "phase") {
+              set({ status: event.phase === "compiling" ? "Compiling" : "Running" });
+            } else if (event.type === "stdout" && event.data) {
+              stdout += event.data;
+              set(s => ({ transcript: appendEntry(s.transcript, "stdout", event.data!) }));
+            } else if (event.type === "stderr" && event.data) {
+              stderr += event.data;
+              set(s => ({ transcript: appendEntry(s.transcript, "stderr", event.data!) }));
+            } else if (event.type === "compile" && event.data) {
+              compileOutput += event.data;
+              set(s => ({ transcript: appendEntry(s.transcript, "compile", event.data!) }));
+            } else if (event.type === "done") {
+              const exitCode = typeof event.exitCode === "number" ? event.exitCode : -1;
+              const nextStatus: Status = event.stopped
+                ? "Stopped"
+                : event.timedOut || event.stage === "timeout"
+                  ? "Timeout"
+                  : event.stage === "compile"
+                    ? "Compile Error"
+                    : exitCode === 0 && !event.signal && !event.error
+                      ? "Success"
+                      : "Runtime Error";
+              set({
+                sessionId: null,
+                status: nextStatus,
+                elapsed: performance.now() - start,
+                result: {
+                  stdout,
+                  stderr,
+                  compileOutput,
+                  exitCode,
+                  signal: event.signal ?? null,
+                  cpuTime: event.cpuTime ?? null,
+                  error: event.error,
+                },
+              });
+            }
+          }
+        }
+      } catch (err) {
+        if (controller.signal.aborted) {
+          set({
+            sessionId: null,
+            status: "Stopped",
+            elapsed: performance.now() - start,
+            result: { stdout, stderr, compileOutput, exitCode: 130, signal: null },
+          });
+        } else {
+          set({
+            sessionId: null,
+            status: "Runtime Error",
+            elapsed: performance.now() - start,
+            result: {
+              stdout,
+              stderr,
+              compileOutput,
+              exitCode: -1,
+              signal: null,
+              error: "Could not reach the execution service. Please try again.",
+            },
+          });
+        }
+      } finally {
+        if (activeAbortController === controller) {
+          activeAbortController = null;
+        }
+      }
+      return;
+    }
+
+    // Batch execution path for I/O Format mode.
+    set({ status: "Running", result: null, transcript: [], sessionId: null, elapsed: 0 });
     try {
       const res = await fetch("/api/execute", {
         method: "POST",
