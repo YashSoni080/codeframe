@@ -326,6 +326,7 @@ export default function EditorPanel() {
               lineNumbers: "on",
               lineNumbersMinChars: 3,
               minimap: { enabled: false },
+              stickyScroll: { enabled: false },
               autoIndent: "full",
               matchBrackets: "always",
               bracketPairColorization: { enabled: false },
