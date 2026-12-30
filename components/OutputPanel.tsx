@@ -21,19 +21,31 @@ export default function OutputPanel() {
 
   const [ioSplit, setIoSplit] = useState(45);
   const [lineInput, setLineInput] = useState("");
+  const [showConsoleInput, setShowConsoleInput] = useState(false);
   const ioDragging = useRef(false);
   const ioRef = useRef<HTMLDivElement>(null);
   const consoleRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const busy = status === "Running" || status === "Compiling";
-  const interactiveActive = settings.outputMode === "console" && busy && Boolean(sessionId);
+  const runningInteractive = settings.outputMode === "console" && status === "Running" && Boolean(sessionId);
+  const interactiveActive = runningInteractive && showConsoleInput;
+
+  // Delay showing the console input box so fast non-interactive runs never flash it,
+  // and never show it while compiling.
+  useEffect(() => {
+    if (!runningInteractive) {
+      setShowConsoleInput(false);
+      setLineInput("");
+      return;
+    }
+    const timer = setTimeout(() => setShowConsoleInput(true), 350);
+    return () => clearTimeout(timer);
+  }, [runningInteractive]);
 
   useEffect(() => {
     if (interactiveActive) {
       inputRef.current?.focus();
-    } else {
-      setLineInput("");
     }
   }, [interactiveActive]);
 
@@ -87,7 +99,6 @@ export default function OutputPanel() {
   const metaParts: string[] = [];
   if (result) {
     metaParts.push(`${(elapsed / 1000).toFixed(2)}s`);
-    if (result.cpuTime) metaParts.push(`CPU ${result.cpuTime}s`);
     if (typeof result.memory === "number" && result.memory > 0) {
       metaParts.push(`${(result.memory / 1024).toFixed(1)} MB`);
     }
