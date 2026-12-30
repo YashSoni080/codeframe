@@ -1,14 +1,42 @@
 "use client";
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Trash2 } from "lucide-react";
+import type { Language } from "@/lib/languages";
 import { useCompilerStore } from "@/store/useCompilerStore";
 import { Button } from "./ui/button";
 
 const MIN_IO_SPLIT = 20;
 const MAX_IO_SPLIT = 80;
 
+// Strip comments and string literals before checking whether a program reads from stdin.
+function stripCommentsAndStrings(code: string, language: Language): string {
+  if (language === "python") {
+    return code.replace(
+      /#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+      " "
+    );
+  }
+  return code.replace(
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
+    " "
+  );
+}
+
+function codeReadsInput(code: string, language: Language): boolean {
+  const cleaned = stripCommentsAndStrings(code, language);
+  if (language === "cpp") {
+    return /\b(cin|wcin|scanf|sscanf|fscanf|getline|getchar|fgetc|getc|fgets|gets|read)\b/.test(cleaned);
+  }
+  if (language === "python") {
+    return /\b(input\s*\(|sys\.stdin|fileinput\b)/.test(cleaned);
+  }
+  // javascript / typescript
+  return /\b(readline|process\.stdin|readFileSync\s*\(\s*0\b|prompt\s*\()/.test(cleaned);
+}
+
 export default function OutputPanel() {
   const settings = useCompilerStore(s => s.settings);
+  const code = useCompilerStore(s => s.code);
   const status = useCompilerStore(s => s.status);
   const result = useCompilerStore(s => s.result);
   const transcript = useCompilerStore(s => s.transcript);
@@ -21,7 +49,7 @@ export default function OutputPanel() {
 
   const [ioSplit, setIoSplit] = useState(45);
   const [lineInput, setLineInput] = useState("");
-  const [showConsoleInput, setShowConsoleInput] = useState(false);
+  const [manualInputOpen, setManualInputOpen] = useState(false);
   const ioDragging = useRef(false);
   const ioRef = useRef<HTMLDivElement>(null);
   const consoleRef = useRef<HTMLDivElement>(null);
@@ -29,18 +57,17 @@ export default function OutputPanel() {
 
   const busy = status === "Running" || status === "Compiling";
   const runningInteractive = settings.outputMode === "console" && status === "Running" && Boolean(sessionId);
-  const interactiveActive = runningInteractive && showConsoleInput;
+  const expectsInput = useMemo(
+    () => codeReadsInput(code, settings.language),
+    [code, settings.language]
+  );
+  const interactiveActive = runningInteractive && (expectsInput || manualInputOpen);
 
-  // Delay showing the console input box so fast non-interactive runs never flash it,
-  // and never show it while compiling.
   useEffect(() => {
     if (!runningInteractive) {
-      setShowConsoleInput(false);
+      setManualInputOpen(false);
       setLineInput("");
-      return;
     }
-    const timer = setTimeout(() => setShowConsoleInput(true), 350);
-    return () => clearTimeout(timer);
   }, [runningInteractive]);
 
   useEffect(() => {
@@ -221,6 +248,16 @@ export default function OutputPanel() {
                 aria-label="Console input"
               />
             </form>
+          )}
+
+          {runningInteractive && !interactiveActive && (
+            <button
+              type="button"
+              className="console-show-input"
+              onClick={() => setManualInputOpen(true)}
+            >
+              Send input…
+            </button>
           )}
 
           {!hasConsoleContent && !interactiveActive && (
