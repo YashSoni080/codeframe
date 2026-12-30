@@ -230,7 +230,10 @@ export default function EditorPanel() {
                     }}
                   />
                 ) : (
-                  <span className="tab-label">{tab.name}</span>
+                  <>
+                    <span className="tab-lang-dot" data-lang={tab.language} aria-hidden="true" />
+                    <span className="tab-label">{tab.name}</span>
+                  </>
                 )}
                 {tabs.length > 1 && (
                   <button
@@ -319,6 +322,7 @@ export default function EditorPanel() {
               acceptSuggestionOnEnter: settings.autocomplete ? "on" : "off",
               parameterHints: { enabled: settings.autocomplete },
               wordBasedSuggestions: settings.autocomplete ? "matchingDocuments" : "off",
+              wordWrap: settings.wordWrap ? "on" : "off",
               lineNumbers: "on",
               lineNumbersMinChars: 3,
               minimap: { enabled: false },

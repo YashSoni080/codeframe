@@ -37,6 +37,7 @@ export interface Settings {
   fontSize: number;
   ligatures: boolean;
   autocomplete: boolean;
+  wordWrap: boolean;
   outputMode: "console" | "io";
   language: Language;
 }

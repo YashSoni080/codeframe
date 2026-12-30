@@ -19,6 +19,7 @@ const defaults: Settings = {
   fontSize: 14,
   ligatures: true,
   autocomplete: true,
+  wordWrap: false,
 };
 
 function makeId() {

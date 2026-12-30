@@ -40,6 +40,7 @@ export function restore(defaults: Settings): Settings {
       ? stored.fontSize : defaults.fontSize,
     ligatures: typeof stored.ligatures === "boolean" ? stored.ligatures : defaults.ligatures,
     autocomplete: typeof stored.autocomplete === "boolean" ? stored.autocomplete : defaults.autocomplete,
+    wordWrap: typeof stored.wordWrap === "boolean" ? stored.wordWrap : defaults.wordWrap,
     outputMode: stored.outputMode === "io" ? "io" : "console",
   };
 }

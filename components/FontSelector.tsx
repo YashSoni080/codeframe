@@ -12,7 +12,7 @@ function primaryName(stack: string): string {
 let cachedSystemFonts: string[] | null = null;
 
 export default function FontSelector() {
-  const { fontFamily, fontSize, ligatures, autocomplete } = useCompilerStore(s => s.settings);
+  const { fontFamily, fontSize, ligatures, autocomplete, wordWrap } = useCompilerStore(s => s.settings);
   const update = useCompilerStore(s => s.update);
   const [open, setOpen] = useState(false);
   const [systemFonts, setSystemFonts] = useState<string[] | null>(cachedSystemFonts);
@@ -127,6 +127,14 @@ export default function FontSelector() {
               type="checkbox"
               checked={autocomplete}
               onChange={e => update({ autocomplete: e.target.checked })}
+            />
+          </label>
+          <label className="popover-toggle">
+            <span>Word wrap</span>
+            <input
+              type="checkbox"
+              checked={wordWrap}
+              onChange={e => update({ wordWrap: e.target.checked })}
             />
           </label>
         </div>
